@@ -1,0 +1,8 @@
+.venv/
+log/
+__pycache__/
+*.log
+*.mp4
+*.blend
+*.blend1
+gambar/
