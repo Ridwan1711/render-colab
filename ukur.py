@@ -1,9 +1,9 @@
 """Ukur dulu beberapa gambar sebelum render penuh, biar tau bakal selama apa.
 
-  python3 ukur.py [--proses 1,4,6] [--gambar 6] [--total 1848] film.blend [pilihan render_blend.py]
-  python3 ukur.py [--proses 1,4,6] [--gambar 6] [--total 1848] film.py argumen film ... {out} ... {i} {n}
+  python3 ukur.py [--proses 1,3,6] [--gambar 6] [--total 1848] film.blend [pilihan render_blend.py]
+  python3 ukur.py [--proses 1,3,6] [--gambar 6] [--total 1848] film.py argumen film ... {out} ... {i} {n}
 
-  --proses 1,4,6   jumlah proses barengan yang mau dibandingin (default 1,4)
+  --proses 1,3,6   jumlah proses barengan yang mau dibandingin (default 1,3,6)
   --gambar 6       tiap proses ngukur berapa gambar. Gambar pertama nggak dihitung (default 6)
   --total 1848     jumlah gambar di film penuh, buat perkiraan waktunya
   --kali 1         satu gambar jadi butuh berapa kali render (misalnya 5 kalau motion blur-nya dibikin manual)
@@ -88,7 +88,10 @@ def jalan(a, n, dasar):
     stop.set()
     th.join()
     if mati:
-        print(open(f'{out}/log.{mati[0]}').read()[-1500:])
+        isi = open(f'{out}/log.{mati[0]}').read()
+        if n > 1 and 'out of memory' in isi:
+            return None
+        print(isi[-1500:])
         sys.exit(f'Proses {mati[0]} mati dengan kode {anak[mati[0]].returncode}.')
     laju = 0.
     rinci = dict(gerak=[], kirim=[], gambar=[], simpan=[])
@@ -115,7 +118,7 @@ def jalan(a, n, dasar):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--proses', default='1,4')
+    p.add_argument('--proses', default='1,3,6')
     p.add_argument('--gambar', type=int, default=6)
     p.add_argument('--total', type=int)
     p.add_argument('--kali', type=int, default=1)
@@ -132,12 +135,20 @@ def main():
     print('proses  per gambar | gerak   kirim   GPU    simpan | GPU dipakai  VRAM      mulai')
     for n in [int(x) for x in a.proses.split(',')]:
         h = jalan(a, n, dasar)
+        if h is None:
+            print(f'{n:4d}   memori GPU nggak cukup', flush=True)
+            continue
         hasil.append(h)
         g = f"{h['gpu']:5.0f}%   {h['vram']:4.1f}/{h['vram_total']:.0f} GB" if h['gpu'] is not None else '    -            -  '
         print(f"{n:4d}   {h['detik']:7.2f} s  | {h['gerak']:5.2f}   {h['kirim']:5.2f}   {h['gambar']:5.2f}  {h['simpan']:5.2f}  | {g}  {h['bangun']:4.0f} s", flush=True)
-    b = min(hasil, key=lambda h: h['detik'])
+    if not hasil:
+        sys.exit('Memori GPU nggak cukup. Coba --proses yang lebih kecil.')
+    # Yang disaranin: proses paling sedikit yang masih sekencang juara, dan memori GPU-nya masih longgar.
+    lega = [h for h in hasil if h['vram'] is None or h['vram'] < .85 * h['vram_total']] or hasil
+    juara = min(h['detik'] for h in lega)
+    b = min((h for h in lega if h['detik'] <= 1.08 * juara), key=lambda h: h['n'])
     print(f"\n{b['info']}")
-    print(f"Paling cepat: --proses {b['n']}, {b['detik']:.2f} detik per gambar.")
+    print(f"Pakai --proses {b['n']}: {b['detik']:.2f} detik per gambar.")
     if a.total:
         m = (a.total * b['detik'] + b['bangun']) / 60
         print(f"Perkiraan {a.total} gambar: {m:.0f} menit.")

@@ -19,7 +19,7 @@ Isi repo: alat umum buat render Blender (Cycles atau EEVEE) di GPU Google Colab.
    python3 ukur.py --proses 1,4,8 --total 1848 /content/film/film.py ARGUMEN {out} ARGUMEN {i} {n}
    ```
 6. **Lihat gambarnya ukuran penuh**, termasuk adegan paling gelap: `ukur.py --simpan /content/cek ...`
-7. **Render** pakai jumlah proses yang paling cepat tadi:
+7. **Render** pakai jumlah proses yang disaranin `ukur.py`:
    ```bash
    nohup ./render.sh --proses 4 --total 1848 /content/film/film.blend --out /content/gambar > render.log 2>&1 &
    tail -n 2 render.log
@@ -45,9 +45,16 @@ Skrip Python harus bisa dua hal: ngerender cuma jatahnya (`daftar_gambar[i::n]`)
 
 Semua ini dipasang tiap render mulai, jadi menang walau filmnya nyetel `device = 'CPU'`.
 
-## Angka patokan
+## Angka patokan (L4, 12 core, 1080x1920, 8 sampel)
 
-Diukur di L4, satu film 3D 1080x1920, 8 sampel, denoiser nyala: 1,6 detik per gambar dengan 1 proses, 1,05 dengan 3 proses. Denoiser di CPU: 7,1 detik. Persistent data mati: 2,8 detik. Film lain bisa beda jauh, jadi tetap ukur.
+| Film | 1 proses | 3 proses | 8 proses |
+|---|---|---|---|
+| Skrip Python, tokoh dihitung tiap gambar | 2,0 detik | 0,79 | **0,49** |
+| `.blend` ringan | 0,59 | **0,24** | nggak nambah cepat |
+
+- Tiap proses makan sekitar 2 GB memori GPU. Di L4 (22 GB) 8 proses aman, 12 sudah mepet dan kadang gagal.
+- Film yang sama tanpa GPU di mesin itu juga: 12 detik per gambar.
+- Mulai tiap proses butuh 5 sampai 20 detik buat nyusun adegan. Buat rentang pendek, waktu totalnya jadi lebih dari angka di atas.
 
 ## Kalau ada masalah
 
@@ -55,7 +62,7 @@ Diukur di L4, satu film 3D 1080x1920, 8 sampel, denoiser nyala: 1,6 detik per ga
 |---|---|
 | Kode 3, `GPU nggak ketemu` | Runtime-nya tanpa GPU, atau `siap.sh` belum dijalanin |
 | `llvmpipe` di EEVEE | Driver grafis belum kedaftar. Jalanin `./siap.sh` |
-| `out of memory` | Turunin `--proses` |
+| `out of memory` | Turunin `--proses`. Gambar yang kena nggak disimpan, jadi aman dilanjut |
 | `GAGAL: ... proses berhenti` | Baca `log/proses.N`, benerin, jalanin perintah yang sama lagi |
 | Kolom `gerak` di `ukur.py` paling besar | Skrip Python-nya yang lama, bukan GPU. Tambahin proses, atau simpan hitungan yang sama buat semua gambar |
 | Kolom `kirim` paling besar | Terlalu banyak benda berubah tiap gambar, atau modifier berat |
@@ -63,6 +70,7 @@ Diukur di L4, satu film 3D 1080x1920, 8 sampel, denoiser nyala: 1,6 detik per ga
 
 ## Larangan
 
+- Jangan campur gambar hasil CPU dan GPU di satu film. Beda tipis di bintik dan tepinya bisa kelihatan kedip.
 - Jangan nulis gambar langsung ke Google Drive. Salin videonya aja sesudah jadi.
 - Jangan bikin file bernama `gpu.py`. Blender punya modul sendiri dengan nama itu.
 - Jangan render lebih dari 8 sampel cuma karena takut kasar. Lihat dulu gambarnya: denoiser biasanya cukup.

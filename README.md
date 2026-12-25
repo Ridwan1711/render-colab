@@ -2,9 +2,15 @@
 
 Alat buat ngerender film Blender di GPU Google Colab, tanpa nunggu berjam-jam. Bisa dipakai buat film apa aja: file `.blend`, atau film yang dibikin lewat skrip Python (`import bpy`).
 
-Colab yang masih kosong siap dipakai dalam sekitar 20 detik. Di film yang pernah diukur, satu gambar 1080x1920 di GPU L4 sekitar 1 detik. `ukur.py` ngasih tau angka buat film sendiri sebelum render penuh.
+Diukur di Colab L4 pakai adegan malam dari satu film 3D, 1080x1920, 8 sampel:
 
-> **Status 25 Desember 2026:** versi pertama. Sudah diuji di Colab tanpa GPU dan di Blender 4.5 dan 5.3. Uji di GPU L4 menyusul.
+| | Detik per gambar | 1.800 gambar |
+|---|---|---|
+| Skrip film apa adanya, GPU nganggur | 12 | 6 jam |
+| Pakai repo ini, 1 proses | 2,0 | 1 jam |
+| Pakai repo ini, 8 proses barengan | **0,5** | **15 sampai 20 menit** |
+
+Gambarnya praktis sama. Film lain bisa beda, jadi `ukur.py` ngasih tau angkanya sebelum render penuh.
 
 ## Paling gampang: tinggal klik
 
@@ -17,7 +23,7 @@ Colab yang masih kosong siap dipakai dalam sekitar 20 detik. Di film yang pernah
 ```bash
 git clone https://github.com/Ridwan1711/render-colab && cd render-colab
 ./siap.sh
-python3 ukur.py --proses 1,3,5 --total 240 film.blend
+python3 ukur.py --total 240 film.blend
 ./render.sh --proses 3 --total 240 film.blend --out gambar/film
 ./gabung.sh gambar/film film.mp4 24 musik.wav
 ```
@@ -46,22 +52,29 @@ Kirim ini ke Claude, Gemini, atau AI lain:
 
 ## Kenapa render di Colab bisa berjam-jam
 
-GPU-nya nyala, tapi kerjaannya masih dipegang CPU. Ini diukur di L4 pakai satu film 3D 1080x1920:
+1. **GPU-nya nganggur.** Milih runtime GPU nggak bikin Blender otomatis pakai GPU. Kalau skripnya masih `device = 'CPU'`, render jalan di CPU tanpa peringatan apa pun.
+2. **Penghilang bintik (denoiser) jalan di CPU.** Harus dinyalain sendiri lewat `denoising_use_gpu`.
+3. **Persistent data mati.** Semua benda dan tekstur dikirim ulang ke GPU tiap gambar.
+4. **GPU nunggu gerak dihitung.** Film yang dibikin lewat Python ngitung pose tokohnya di satu core CPU. Makanya beberapa proses barengan nolong banget.
 
-| Setelan | Detik per gambar |
-|---|---|
-| Penghilang bintik (denoiser) jalan di CPU | 7,1 |
-| 32 sampel, bukan 8 | 3,1 |
-| Persistent data mati, semua benda dikirim ulang tiap gambar | 2,8 |
-| Semua di atas dibenerin, 1 proses | 1,6 |
-| Dibenerin, 3 proses barengan | **1,05** |
+Pengaruh tiap setelan, 1 proses di L4:
 
-Buat film yang dibikin lewat Python, ada satu lagi: ngitung gerak tokohnya jalan di satu core CPU, dan GPU nunggu. Itu yang ditutup sama beberapa proses barengan. Kolom `gerak` di `ukur.py` nunjukin seberapa besar.
+| Setelan | Film A | Film B |
+|---|---|---|
+| Semua beres | 2,0 detik | 1,6 detik |
+| 32 sampel, bukan 8 | 2,5 | 3,1 |
+| Denoiser di CPU | 2,5 | 7,1 |
+| Persistent data mati | 2,9 | 2,8 |
+
+Di film A, dari 2,0 detik itu cuma 0,3 yang dikerjain GPU. Sisanya 1,3 ngitung gerak, 0,2 ngirim adegan, dan 0,2 nyimpen gambar.
 
 ## Catatan
 
 - Default-nya Blender 5.3.1. File `.blend` dari versi lain: `BLENDER=4.5.18 ./siap.sh`. Versi yang ada: [bpy di PyPI](https://pypi.org/project/bpy/#history).
 - Simulasi (kain, air, asap) harus di-bake dulu, karena gambarnya dikerjain nggak urut.
 - Efek di compositor yang butuh gambar sebelumnya nggak didukung, alasannya sama.
+- Jangan campur gambar hasil CPU dan GPU di satu film. Bintik dan tepinya beda tipis, bisa kelihatan kedip waktu diputar.
+- EEVEE juga sudah dicoba di L4 dan jalan di GPU-nya.
+- Baru diuji di L4. T4 mestinya jalan juga, tapi lebih lama dan jumlah prosesnya lebih sedikit karena memorinya 16 GB.
 - Compute units kepakai selama runtime nyala, bukan cuma waktu render. Matiin begitu videonya sudah aman.
 
