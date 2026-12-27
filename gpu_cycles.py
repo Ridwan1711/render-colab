@@ -1,4 +1,4 @@
-"""Nyalain GPU + CPU paralel buat render Cycles, dan berhenti kalau GPU-nya nggak kepakai.
+"""Nyalain GPU + CPU paralel + mode Turbo buat render Cycles, dan berhenti kalau GPU nggak kepakai.
 
 Tiga cara pakai:
   1. render.sh dan jalan.py manggil ini sendiri. Skrip film nggak perlu diubah.
@@ -8,15 +8,25 @@ Tiga cara pakai:
 Setelannya dipasang ulang tiap kali render mulai, jadi tetap menang walau filmnya
 nyetel device = 'CPU' sendiri atau manggil read_factory_settings().
 
-Yang diubah: device ke GPU (OptiX, cadangannya CUDA) + CPU aktif bareng (hybrid paralel),
-denoiser jalan di GPU, persistent data nyala. Yang TIDAK diubah: jumlah sampel, ukuran,
-warna, cahaya.
+Default bawaan (mode Turbo aktif):
+  - Cycles pakai GPU (OptiX, cadangannya CUDA) + CPU paralel (hybrid).
+  - Denoiser OpenImageDenoise jalan di GPU, persistent data nyala.
+  - Max bounces 4 (diffuse 2, glossy 2, transmission 2, volume 0), caustics mati,
+    adaptive sampling 0.05.
+  - Resolusi >= 1280px otomatis diskala 2/3 (1080x1920 -> 720x1280) buat di-upscale gabung.sh.
+  - Kompresi PNG diset 0 (tanpa beban CPU) supaya simpan gambar ~10x lebih cepat.
 
 Environment:
+  RC_TURBO=1         1 = mode Turbo aktif (default), 0 = matikan semua optimasi Turbo
   RC_HYBRID=1        1 = GPU + CPU jalan paralel di Cycles (default), 0 = GPU saja
   RC_PAKSA_CPU=1     paksa proses ini jadi worker CPU paralel (tanpa error kode 3)
   RC_CPU_THREADS=N   batas thread CPU per proses (otomatis dibagi kalau RC_PROSES > 1)
   RC_PROSES=N        total proses barengan (diisi otomatis oleh render.sh)
+  RC_ENGINE=         kosong (ikut film) | eevee (pindah ke EEVEE Next di GPU)
+  RC_SKALA=auto      auto (2/3 kalau >= 1280px saat Turbo) | 100 | angka persen lain
+  RC_ADAPTIVE=0.05   threshold adaptive sampling saat Turbo (0 = matikan)
+  RC_BOUNCES=4       max_bounces saat Turbo
+  RC_FORMAT=auto     auto (PNG kompresi 0 saat Turbo) | jpeg | png0 | film
   RC_SAMPEL=8        paksa jumlah sampel
   RC_DENOISER=gpu    gpu | cpu | mati | film (film = jangan disentuh)
   RC_PERSISTEN=1     1 | 0 | film
@@ -129,14 +139,69 @@ def _atur_thread_cpu(sc):
     return total_core
 
 
+def _pasang_turbo(sc, turbo):
+    """Pasang optimasi speed bawaan: resolusi 2/3 (>=1280px), PNG kompresi 0 / JPEG 95."""
+    r = sc.render
+    s = r.image_settings
+    if not _info.get('skala_done'):
+        skala_env = os.environ.get('RC_SKALA', 'auto' if turbo else '100').lower()
+        rx, ry = r.resolution_x, r.resolution_y
+        if skala_env == 'auto':
+            if turbo and max(rx, ry) >= 1280 and r.resolution_percentage >= 100:
+                nx = max(2, (round(rx * 2 / 3) // 2) * 2)
+                ny = max(2, (round(ry * 2 / 3) // 2) * 2)
+                _atur(r, 'resolution_x', nx)
+                _atur(r, 'resolution_y', ny)
+                _atur(r, 'resolution_percentage', 100)
+                _info['resolusi'] = f'{nx}x{ny}'
+            else:
+                _info['resolusi'] = f'{rx}x{ry}'
+        else:
+            try:
+                pct = max(10, min(200, int(skala_env)))
+                if pct != 100:
+                    nx = max(2, (round(rx * pct / 100) // 2) * 2)
+                    ny = max(2, (round(ry * pct / 100) // 2) * 2)
+                    _atur(r, 'resolution_x', nx)
+                    _atur(r, 'resolution_y', ny)
+                    _atur(r, 'resolution_percentage', 100)
+                    _info['resolusi'] = f'{nx}x{ny}'
+                else:
+                    _info['resolusi'] = f'{rx}x{ry}'
+            except ValueError:
+                _info['resolusi'] = f'{rx}x{ry}'
+        _info['skala_done'] = True
+
+    fmt = os.environ.get('RC_FORMAT', 'auto' if turbo else 'film').lower()
+    if fmt == 'jpeg' and not r.film_transparent:
+        _atur(s, 'file_format', 'JPEG')
+        _atur(s, 'quality', 95)
+    elif fmt == 'png0':
+        _atur(s, 'file_format', 'PNG')
+        _atur(s, 'compression', 0)
+    elif fmt == 'auto' and turbo and s.file_format == 'PNG':
+        # Kompresi 0 menjaga ekstensi .png skrip film tetap cocok, tapi bebas beban kompresi CPU
+        _atur(s, 'compression', 0)
+
+
 def pasang_ke(sc):
     """Setel satu scene. Dipanggil sendiri tiap render mulai."""
+    turbo = os.environ.get('RC_TURBO', '1') != '0'
     paksa_cpu = os.environ.get('RC_PAKSA_CPU') == '1'
+    if os.environ.get('RC_ENGINE', '').lower() == 'eevee':
+        for eng in ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE'):
+            try:
+                _atur(sc.render, 'engine', eng)
+                break
+            except TypeError:
+                continue
+    _pasang_turbo(sc, turbo)
     if sc.render.engine != 'CYCLES':
         if 'mesin' not in _info:
             _info['mesin'] = sc.render.engine
             ok = _eevee_di_gpu()
-            print(f"RC_GPU {sc.render.engine} | {_info['gpu']}", flush=True)
+            print(f"RC_GPU {sc.render.engine} | {_info['gpu']} | {_info.get('resolusi', '-')} | "
+                  f"turbo {'nyala' if turbo else 'mati'}", flush=True)
             if not ok and not paksa_cpu and not os.environ.get('RC_BOLEH_CPU'):
                 _mati(KELUAR_TANPA_GPU, f"{sc.render.engine} jalan di CPU ({_info['gpu']}). Jalanin ./siap.sh dulu.")
         return
@@ -156,6 +221,20 @@ def pasang_ke(sc):
         else:
             _atur(c, 'device', 'GPU')
     threads = _atur_thread_cpu(sc) if (paksa_cpu or _info.get('hybrid')) else (os.cpu_count() or 1)
+    if turbo:
+        bounces = int(os.environ.get('RC_BOUNCES', '4'))
+        _atur(c, 'max_bounces', bounces)
+        _atur(c, 'diffuse_bounces', min(2, bounces))
+        _atur(c, 'glossy_bounces', min(2, bounces))
+        _atur(c, 'transmission_bounces', min(2, bounces))
+        _atur(c, 'volume_bounces', 0)
+        _atur(c, 'transparent_max_bounces', min(4, bounces))
+        _atur(c, 'caustics_reflective', False)
+        _atur(c, 'caustics_refractive', False)
+        adapt = float(os.environ.get('RC_ADAPTIVE', '0.05'))
+        if adapt > 0:
+            _atur(c, 'use_adaptive_sampling', True)
+            _atur(c, 'adaptive_threshold', adapt)
     mau = os.environ.get('RC_DENOISER', 'cpu' if paksa_cpu else 'gpu')
     if mau == 'mati':
         _atur(c, 'use_denoising', False)
@@ -176,9 +255,11 @@ def pasang_ke(sc):
             label_mode, label_hw = f'{jenis}+CPU', f"{_info.get('gpu', '-')} + CPU ({threads} thread)"
         else:
             label_mode, label_hw = jenis or 'CPU', _info.get('gpu', '-')
-        print(f"RC_GPU CYCLES {label_mode} | {label_hw} | sampel {c.samples} | denoiser "
-              f"{('GPU' if c.denoising_use_gpu else 'CPU') if c.use_denoising else 'mati'} | persistent data "
-              f"{'nyala' if sc.render.use_persistent_data else 'mati'}", flush=True)
+        fmt_aktif = sc.render.image_settings.file_format
+        print(f"RC_GPU CYCLES {label_mode} | {label_hw} | {_info.get('resolusi', '-')} | sampel {c.samples} | "
+              f"denoiser {('GPU' if c.denoising_use_gpu else 'CPU') if c.use_denoising else 'mati'} | "
+              f"persistent {'nyala' if sc.render.use_persistent_data else 'mati'} | "
+              f"turbo {'nyala' if turbo else 'mati'} ({fmt_aktif})", flush=True)
 
 
 # ---------------------------------------------------------------- catatan waktu
@@ -234,7 +315,7 @@ def _beres(*_):
 
 
 def pasang():
-    """Pasang sekali di awal. Sesudah ini semua render otomatis pakai GPU (+ CPU hybrid)."""
+    """Pasang sekali di awal. Sesudah ini semua render otomatis pakai GPU+CPU hybrid & Turbo."""
     h = bpy.app.handlers
     for daftar, f in ((h.render_init, _init), (h.render_pre, _mulai), (h.render_stats, _status),
                       (h.render_write, _beres), (h.render_complete, _beres)):

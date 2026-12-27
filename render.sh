@@ -1,30 +1,34 @@
 #!/bin/bash
-# Render beberapa proses barengan (GPU+CPU hybrid, dan/atau worker CPU paralel).
+# Render beberapa proses barengan (mode Turbo + GPU+CPU hybrid aktif bawaan).
 # Gambar yang sudah jadi dilewati, jadi kalau putus tinggal dijalanin lagi.
 #
-#   ./render.sh [--proses 4] [--proses-cpu 0] [--gpu-only] [--total 1848] film.blend [pilihan render_blend.py]
-#   ./render.sh [--proses 4] [--proses-cpu 0] [--gpu-only] [--total 1848] film.py argumen film ... {i} {n}
+#   ./render.sh [--proses 4] [--proses-cpu 0] [--gpu-only] [--eevee] [--kualitas-penuh] [--total 1848] film.blend [pilihan render_blend.py]
+#   ./render.sh [--proses 4] [--proses-cpu 0] [--gpu-only] [--eevee] [--kualitas-penuh] [--total 1848] film.py argumen film ... {i} {n}
 #
 # {i} diganti nomor proses (0, 1, 2, ...), {n} diganti jumlah total proses (GPU + CPU).
 # Skrip film-nya yang bagi gambar pakai dua angka itu, dan dia juga yang ngelewatin gambar yang sudah ada.
 #
-#   --proses N       berapa proses GPU barengan (default 4, otomatis hybrid GPU+CPU kecuali --gpu-only)
-#   --proses-cpu N   berapa proses worker CPU tambahan yang jalan paralel bareng GPU (default 0)
-#   --gpu-only       matikan mode hybrid CPU+GPU di dalam Cycles (set RC_HYBRID=0)
-#   --total N        jumlah gambar semuanya, cuma buat nampilin sisa waktu
-#   --coba N         tiap proses diulang paling banyak N kali kalau mati di tengah jalan (default 3)
+#   --proses N        berapa proses GPU barengan (default 4, otomatis hybrid GPU+CPU + Turbo)
+#   --proses-cpu N    berapa proses worker CPU tambahan yang jalan paralel bareng GPU (default 0)
+#   --gpu-only        matikan mode hybrid CPU+GPU di dalam Cycles (set RC_HYBRID=0)
+#   --eevee           pindah render engine ke EEVEE Next di GPU (set RC_ENGINE=eevee)
+#   --kualitas-penuh  matikan mode Turbo (set RC_TURBO=0: resolusi 100%, bounces asli, PNG penuh)
+#   --total N         jumlah gambar semuanya, cuma buat nampilin sisa waktu
+#   --coba N          tiap proses diulang paling banyak N kali kalau mati di tengah jalan (default 3)
 #
-# Tulis gambar ke disk Colab (/content/...), jangan langsung ke Google Drive.
+# Tulis gambar ke RAM disk (/dev/shm/...) atau disk lokal Colab (/content/...), jangan langsung ke Google Drive.
 SINI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROSES=4; PROSES_CPU=0; TOTAL=0; COBA=3; GPU_ONLY=0
+PROSES=4; PROSES_CPU=0; TOTAL=0; COBA=3; GPU_ONLY=0; EEVEE=0; PENUH=0
 while [[ "$1" == --* ]]; do
   case "$1" in
     --proses) PROSES="$2"; shift 2;;
     --proses-cpu) PROSES_CPU="$2"; shift 2;;
     --gpu-only) GPU_ONLY=1; shift;;
+    --eevee) EEVEE=1; shift;;
+    --kualitas-penuh) PENUH=1; shift;;
     --total) TOTAL="$2"; shift 2;;
     --coba) COBA="$2"; shift 2;;
-    --help) sed -n '2,18p' "$0"; exit 0;;
+    --help) sed -n '2,19p' "$0"; exit 0;;
     *) echo "pilihan nggak dikenal: $1"; exit 2;;
   esac
 done
@@ -33,7 +37,7 @@ if [ "$TOTAL_PROSES" -lt 1 ]; then
   echo "Total proses (--proses + --proses-cpu) minimal 1."; exit 2
 fi
 FILE="$1"; shift
-[ -f "$FILE" ] || { echo "file nggak ketemu: '$FILE'"; sed -n '2,18p' "$0"; exit 2; }
+[ -f "$FILE" ] || { echo "file nggak ketemu: '$FILE'"; sed -n '2,19p' "$0"; exit 2; }
 PY="${RC_PYTHON:-$SINI/.venv/bin/python}"
 [ -x "$PY" ] || { echo "Jalanin ./siap.sh dulu (nggak ketemu $PY)"; exit 2; }
 LOG="${RC_LOGDIR:-$SINI/log}"
@@ -54,6 +58,8 @@ satu() {   # satu proses, diulang kalau mati. 3 = nggak ada GPU: percuma diulang
   local i=$1 mode=$2 k rc arg=() env_extra=()
   for a in "${@:3}"; do a="${a//\{i\}/$i}"; arg+=("${a//\{n\}/$TOTAL_PROSES}"); done
   env_extra+=(RC_PROSES="$TOTAL_PROSES")
+  [ "$EEVEE" = "1" ] && env_extra+=(RC_ENGINE=eevee)
+  [ "$PENUH" = "1" ] && env_extra+=(RC_TURBO=0)
   if [ "$mode" = "cpu" ]; then
     env_extra+=(RC_PAKSA_CPU=1 RC_HYBRID=0)
   elif [ "$GPU_ONLY" = "1" ]; then
@@ -73,12 +79,13 @@ hitung() { cat "$LOG"/waktu.* 2>/dev/null | wc -l; }
 T0=$(date +%s)
 for ((i = 0; i < PROSES; i++)); do satu $i gpu "$@" & ANAK+=($!); done
 for ((i = 0; i < PROSES_CPU; i++)); do satu $((PROSES + i)) cpu "$@" & ANAK+=($!); done
+TAG="Turbo"; [ "$PENUH" = "1" ] && TAG="Kualitas Penuh"; [ "$EEVEE" = "1" ] && TAG="$TAG + EEVEE"
 if [ "$PROSES_CPU" -gt 0 ]; then
-  echo "render mulai: $PROSES proses GPU + $PROSES_CPU proses CPU (total $TOTAL_PROSES), catatan di $LOG"
+  echo "render mulai [$TAG]: $PROSES proses GPU + $PROSES_CPU proses CPU (total $TOTAL_PROSES), catatan di $LOG"
 elif [ "$GPU_ONLY" = "1" ]; then
-  echo "render mulai: $PROSES proses GPU-only, catatan di $LOG"
+  echo "render mulai [$TAG]: $PROSES proses GPU-only, catatan di $LOG"
 else
-  echo "render mulai: $PROSES proses GPU+CPU hybrid, catatan di $LOG"
+  echo "render mulai [$TAG]: $PROSES proses GPU+CPU hybrid, catatan di $LOG"
 fi
 L=0; ADA=1
 while [ $ADA = 1 ]; do

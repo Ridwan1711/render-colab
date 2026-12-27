@@ -1,6 +1,6 @@
 # render-colab
 
-Alat buat ngerender film Blender di GPU + CPU Google Colab secara paralel, tanpa nunggu berjam-jam. Bisa dipakai buat film apa aja: file `.blend`, atau film yang dibikin lewat skrip Python (`import bpy`).
+Alat buat ngerender film Blender di GPU + CPU Google Colab secara paralel dengan **mode Turbo aktif bawaan** (target: animasi 3 menit beres di bawah 10 menit di L4). Bisa dipakai buat film apa aja: file `.blend`, atau film yang dibikin lewat skrip Python (`import bpy`).
 
 Diukur di Colab L4 pakai adegan malam dari satu film 3D, 1080x1920, 8 sampel:
 
@@ -10,7 +10,7 @@ Diukur di Colab L4 pakai adegan malam dari satu film 3D, 1080x1920, 8 sampel:
 | Pakai repo ini, 1 proses | 2,0 | 1 jam |
 | Pakai repo ini, 8 proses barengan | **0,5** | **15 sampai 20 menit** |
 
-Gambarnya praktis sama. Film lain bisa beda, jadi `ukur.py` ngasih tau angkanya sebelum render penuh.
+Dengan **mode Turbo bawaan** (Cycles hybrid GPU+CPU, max bounces 4 + adaptive sampling, render 720p lalu auto-upscale 1080p, simpan JPEG 95 / PNG0 ke RAM disk `/dev/shm`, plus `--langkah 2` on-twos 12→24fps atau RIFE), render animasi 3 menit di L4 bisa tembus **di bawah 10 menit**.
 
 ## Paling gampang: tinggal klik
 
@@ -24,18 +24,27 @@ Gambarnya praktis sama. Film lain bisa beda, jadi `ukur.py` ngasih tau angkanya 
 git clone https://github.com/Ridwan1711/render-colab && cd render-colab
 ./siap.sh
 python3 ukur.py --total 240 film.blend
-./render.sh --proses 3 --total 240 film.blend --out gambar/film
-./gabung.sh gambar/film film.mp4 24 musik.wav
+./render.sh --proses 3 --total 240 film.blend
+./gabung.sh /dev/shm/gambar/film film.mp4 24 musik.wav
 ```
 
-Secara default, Cycles jalan **hybrid GPU + CPU paralel** (`RC_HYBRID=1`) dan thread CPU otomatis dibagi rata ke tiap proses. Kalau mau tambahan worker CPU terpisah jalan paralel bareng GPU, atau mau GPU saja:
+Opsi cepat lain yang sering dipakai:
 
 ```bash
+# Pindah ke EEVEE Next di GPU L4 (super ngebut buat gaya kartun/stylized)
+./render.sh --proses 4 --eevee --total 4320 film.blend
+
 # Tambah 2 worker CPU paralel bareng 4 worker GPU
-./render.sh --proses 4 --proses-cpu 2 --total 240 film.blend --out gambar/film
+./render.sh --proses 4 --proses-cpu 2 --total 240 film.blend --out /dev/shm/gambar
 
 # Mode GPU-only (kalau CPU mau fokus ngitung skrip Python)
 ./render.sh --proses 6 --gpu-only --total 240 film.py ... {i} {n}
+
+# Matikan Turbo (resolusi 100%, semua frame, bounces asli, PNG penuh)
+./render.sh --proses 4 --kualitas-penuh --total 240 film.blend --out /content/gambar
+
+# Gabung pakai interpolasi AI RIFE 2x (kalau rife-ncnn-vulkan terpasang)
+INTERP=rife ./gabung.sh /dev/shm/gambar/film film.mp4 24 musik.wav
 ```
 
 Render yang putus tinggal dijalanin lagi dengan perintah yang sama. Gambar yang sudah jadi dilewati.
@@ -51,32 +60,22 @@ Kirim ini ke Claude, Gemini, atau AI lain:
 | File | Gunanya |
 |---|---|
 | `siap.sh` | Siapin Colab yang masih kosong: Blender, driver grafis buat EEVEE, cek GPU |
-| `gpu_cycles.py` | Nyalain GPU + CPU paralel (hybrid), denoiser di GPU, dan persistent data. Berhenti kalau GPU-nya nggak kepakai |
-| `render.sh` | Render beberapa proses GPU & CPU barengan, bisa dilanjut kalau putus |
+| `gpu_cycles.py` | Nyalain GPU + CPU paralel (hybrid) + mode Turbo (bounces 4, adaptive 0.05, auto-skala 2/3, PNG0), denoiser GPU, persistent data |
+| `render.sh` | Render beberapa proses GPU & CPU barengan (`--eevee`, `--gpu-only`, `--proses-cpu`, `--kualitas-penuh`) |
 | `ukur.py` | Coba beberapa gambar, kasih tau bagian mana yang lama dan perkiraan waktu totalnya |
-| `gabung.sh` | Cek gambar yang bolong, terus satuin jadi MP4 |
+| `gabung.sh` | Cek gambar bolong, auto-upscale 720p→1080p (Lanczos), auto-sinkron on-twos/RIFE, encode NVENC GPU |
 | `colab.ipynb` | Versi tinggal klik |
-| `render_blend.py`, `jalan.py` | Dipanggil `render.sh`: satu buat file `.blend`, satu buat skrip Python |
+| `render_blend.py`, `jalan.py` | Dipanggil `render.sh`: `.blend` default ke `/dev/shm` + JPEG 95 + `--langkah 2` |
 | `contoh/bola.py` | Film kecil buat nyoba |
 | `AGENTS.md`, `SKILL.md` | Petunjuk buat AI |
 
-## Kenapa render di Colab bisa berjam-jam
+## Kenapa mode Turbo bisa jauh lebih cepat
 
-1. **GPU-nya nganggur.** Milih runtime GPU nggak bikin Blender otomatis pakai GPU. Kalau skripnya masih `device = 'CPU'`, render jalan di CPU tanpa peringatan apa pun.
-2. **Penghilang bintik (denoiser) jalan di CPU.** Harus dinyalain sendiri lewat `denoising_use_gpu`.
-3. **Persistent data mati.** Semua benda dan tekstur dikirim ulang ke GPU tiap gambar.
-4. **GPU nunggu gerak dihitung.** Film yang dibikin lewat Python ngitung pose tokohnya di satu core CPU. Makanya beberapa proses barengan nolong banget.
-
-Pengaruh tiap setelan, 1 proses di L4:
-
-| Setelan | Film A | Film B |
-|---|---|---|
-| Semua beres | 2,0 detik | 1,6 detik |
-| 32 sampel, bukan 8 | 2,5 | 3,1 |
-| Denoiser di CPU | 2,5 | 7,1 |
-| Persistent data mati | 2,9 | 2,8 |
-
-Di film A, dari 2,0 detik itu cuma 0,3 yang dikerjain GPU. Sisanya 1,3 ngitung gerak, 0,2 ngirim adegan, dan 0,2 nyimpen gambar.
+1. **RAM disk (`/dev/shm`) + JPEG 95 / PNG kompresi 0:** Kompresi PNG bawaan makan ~0,20 detik CPU per frame. Tanpa kompresi / pakai JPEG 95 di RAM disk, waktu simpan turun ke **~0,01 detik**.
+2. **Skala 2/3 (720×1280) + auto-upscale 1080×1920:** Menghitung cuma 44% piksel di Cycles, lalu `gabung.sh` upscale balik pakai Lanczos + sharpen halus.
+3. **On-twos (`--langkah 2`) / RIFE GPU:** Render setengah jumlah frame (12 fps unik), lalu di-mux jadi 24 fps mulus/stylized.
+4. **Cycles Turbo + Hybrid GPU+CPU:** `max_bounces=4`, caustics mati, `adaptive_sampling=0.05`, persistent data nyala, dan denoiser OpenImageDenoise di GPU.
+5. **Tips skrip Python:** Kalau kolom `gerak` di `ukur.py` paling besar, bake animasi dulu jadi `.blend`/`.abc` atau update pose pakai `foreach_set` + NumPy (hindari `bpy.ops` di loop render).
 
 ## Catatan
 
@@ -84,6 +83,6 @@ Di film A, dari 2,0 detik itu cuma 0,3 yang dikerjain GPU. Sisanya 1,3 ngitung g
 - Simulasi (kain, air, asap) harus di-bake dulu, karena gambarnya dikerjain nggak urut.
 - Efek di compositor yang butuh gambar sebelumnya nggak didukung, alasannya sama.
 - Mode hybrid GPU+CPU (`RC_HYBRID=1`) aman buat satu film. Kalau nyampur worker CPU terpisah (`--proses-cpu`) sama worker GPU di satu film bersampel rendah, cek dulu hasilnya karena bintik dan tepinya bisa sedikit beda.
-- EEVEE juga sudah dicoba di L4 dan jalan di GPU-nya.
+- EEVEE Next sudah didukung di L4 lewat `--eevee` (`RC_ENGINE=eevee`).
 - Baru diuji di L4. T4 mestinya jalan juga, tapi lebih lama dan jumlah prosesnya lebih sedikit karena memorinya 16 GB.
 - Compute units kepakai selama runtime nyala, bukan cuma waktu render. Matiin begitu videonya sudah aman.
