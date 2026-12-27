@@ -1,4 +1,4 @@
-"""Nyalain GPU buat render Cycles, dan berhenti kalau GPU-nya nggak kepakai.
+"""Nyalain GPU + CPU paralel buat render Cycles, dan berhenti kalau GPU-nya nggak kepakai.
 
 Tiga cara pakai:
   1. render.sh dan jalan.py manggil ini sendiri. Skrip film nggak perlu diubah.
@@ -8,10 +8,15 @@ Tiga cara pakai:
 Setelannya dipasang ulang tiap kali render mulai, jadi tetap menang walau filmnya
 nyetel device = 'CPU' sendiri atau manggil read_factory_settings().
 
-Yang diubah: device ke GPU (OptiX, cadangannya CUDA), denoiser jalan di GPU,
-persistent data nyala. Yang TIDAK diubah: jumlah sampel, ukuran, warna, cahaya.
+Yang diubah: device ke GPU (OptiX, cadangannya CUDA) + CPU aktif bareng (hybrid paralel),
+denoiser jalan di GPU, persistent data nyala. Yang TIDAK diubah: jumlah sampel, ukuran,
+warna, cahaya.
 
 Environment:
+  RC_HYBRID=1        1 = GPU + CPU jalan paralel di Cycles (default), 0 = GPU saja
+  RC_PAKSA_CPU=1     paksa proses ini jadi worker CPU paralel (tanpa error kode 3)
+  RC_CPU_THREADS=N   batas thread CPU per proses (otomatis dibagi kalau RC_PROSES > 1)
+  RC_PROSES=N        total proses barengan (diisi otomatis oleh render.sh)
   RC_SAMPEL=8        paksa jumlah sampel
   RC_DENOISER=gpu    gpu | cpu | mati | film (film = jangan disentuh)
   RC_PERSISTEN=1     1 | 0 | film
@@ -60,12 +65,19 @@ def _atur(o, nama, nilai):
         setattr(o, nama, nilai)
 
 
-def cari_gpu():
-    """Nyalain GPU di preferences. Balikannya 'OPTIX', 'CUDA', atau None."""
+def cari_gpu(hybrid=None):
+    """Nyalain GPU (+ CPU kalau hybrid) di preferences. Balikannya 'OPTIX', 'CUDA', atau None."""
+    if hybrid is None:
+        hybrid = os.environ.get('RC_HYBRID', '1') != '0'
     p = bpy.context.preferences.addons['cycles'].preferences
     for jenis in ('OPTIX', 'CUDA'):
         if p.compute_device_type == jenis and any(d.type == jenis and d.use for d in p.devices):
-            return jenis
+            ada_cpu = any(d.type == 'CPU' for d in p.devices)
+            cpu_nyala = any(d.type == 'CPU' and d.use for d in p.devices)
+            if not ada_cpu or cpu_nyala == hybrid:
+                _info.setdefault('gpu', next(d.name for d in p.devices if d.type == jenis))
+                _info['hybrid'] = hybrid and cpu_nyala
+                return jenis
     for jenis in ('OPTIX', 'CUDA'):
         try:
             p.compute_device_type = jenis
@@ -74,9 +86,11 @@ def cari_gpu():
         p.refresh_devices()
         if any(d.type == jenis for d in p.devices):
             for d in p.devices:
-                d.use = d.type == jenis
+                d.use = (d.type == jenis) or (hybrid and d.type == 'CPU')
             _info['gpu'] = next(d.name for d in p.devices if d.type == jenis)
+            _info['hybrid'] = hybrid and any(d.type == 'CPU' and d.use for d in p.devices)
             return jenis
+    _info['hybrid'] = False
     return None
 
 
@@ -94,26 +108,55 @@ def _eevee_di_gpu():
     return not any(x in nama.lower() for x in ('llvmpipe', 'softpipe', 'swrast', 'nggak kebaca'))
 
 
+def _atur_thread_cpu(sc):
+    """Bagi thread CPU biar beberapa proses hybrid/CPU nggak rebutan core."""
+    t_env = os.environ.get('RC_CPU_THREADS')
+    try:
+        n_proses = max(1, int(os.environ.get('RC_PROSES', '1') or 1))
+    except ValueError:
+        n_proses = 1
+    total_core = os.cpu_count() or 1
+    if t_env:
+        threads = max(1, int(t_env))
+        _atur(sc.render, 'threads_mode', 'FIXED')
+        _atur(sc.render, 'threads', threads)
+        return threads
+    if n_proses > 1:
+        threads = max(1, total_core // n_proses)
+        _atur(sc.render, 'threads_mode', 'FIXED')
+        _atur(sc.render, 'threads', threads)
+        return threads
+    return total_core
+
+
 def pasang_ke(sc):
     """Setel satu scene. Dipanggil sendiri tiap render mulai."""
+    paksa_cpu = os.environ.get('RC_PAKSA_CPU') == '1'
     if sc.render.engine != 'CYCLES':
         if 'mesin' not in _info:
             _info['mesin'] = sc.render.engine
             ok = _eevee_di_gpu()
             print(f"RC_GPU {sc.render.engine} | {_info['gpu']}", flush=True)
-            if not ok and not os.environ.get('RC_BOLEH_CPU'):
+            if not ok and not paksa_cpu and not os.environ.get('RC_BOLEH_CPU'):
                 _mati(KELUAR_TANPA_GPU, f"{sc.render.engine} jalan di CPU ({_info['gpu']}). Jalanin ./siap.sh dulu.")
         return
     c = sc.cycles
-    jenis = cari_gpu()
-    if jenis is None:
-        if not os.environ.get('RC_BOLEH_CPU'):
-            _mati(KELUAR_TANPA_GPU, 'GPU nggak ketemu. Di Colab: Runtime > Change runtime type > pilih GPU. '
-                                    'Buat ngetes tanpa GPU: RC_BOLEH_CPU=1')
+    hybrid = (not paksa_cpu) and (os.environ.get('RC_HYBRID', '1') != '0')
+    if paksa_cpu:
+        jenis = None
+        _info['hybrid'] = False
         _atur(c, 'device', 'CPU')
     else:
-        _atur(c, 'device', 'GPU')
-    mau = os.environ.get('RC_DENOISER', 'gpu')
+        jenis = cari_gpu(hybrid=hybrid)
+        if jenis is None:
+            if not os.environ.get('RC_BOLEH_CPU'):
+                _mati(KELUAR_TANPA_GPU, 'GPU nggak ketemu. Di Colab: Runtime > Change runtime type > pilih GPU. '
+                                        'Buat ngetes tanpa GPU: RC_BOLEH_CPU=1')
+            _atur(c, 'device', 'CPU')
+        else:
+            _atur(c, 'device', 'GPU')
+    threads = _atur_thread_cpu(sc) if (paksa_cpu or _info.get('hybrid')) else (os.cpu_count() or 1)
+    mau = os.environ.get('RC_DENOISER', 'cpu' if paksa_cpu else 'gpu')
     if mau == 'mati':
         _atur(c, 'use_denoising', False)
     elif mau != 'film' and c.use_denoising:
@@ -127,7 +170,13 @@ def pasang_ke(sc):
         _atur(c, 'samples', int(os.environ['RC_SAMPEL']))
     if 'mesin' not in _info:
         _info['mesin'] = 'CYCLES'
-        print(f"RC_GPU CYCLES {jenis or 'CPU'} | {_info.get('gpu', '-')} | sampel {c.samples} | denoiser "
+        if paksa_cpu:
+            label_mode, label_hw = 'CPU (worker)', f'CPU ({threads} thread)'
+        elif jenis and _info.get('hybrid'):
+            label_mode, label_hw = f'{jenis}+CPU', f"{_info.get('gpu', '-')} + CPU ({threads} thread)"
+        else:
+            label_mode, label_hw = jenis or 'CPU', _info.get('gpu', '-')
+        print(f"RC_GPU CYCLES {label_mode} | {label_hw} | sampel {c.samples} | denoiser "
               f"{('GPU' if c.denoising_use_gpu else 'CPU') if c.use_denoising else 'mati'} | persistent data "
               f"{'nyala' if sc.render.use_persistent_data else 'mati'}", flush=True)
 
@@ -158,7 +207,7 @@ def _status(teks, *_):
         return
     kecil = teks.lower()
     if any(x in kecil for x in ('out of memory', 'cuda error', 'optix error', 'failed to create')):
-        if not os.environ.get('RC_BOLEH_CPU'):
+        if not os.environ.get('RC_BOLEH_CPU') and os.environ.get('RC_PAKSA_CPU') != '1':
             _mati(KELUAR_ERROR_GPU, f'GPU error, gambar ini nggak disimpan: {teks.strip()[-200:]}')
     if ('Sample ' in teks or 'Rendering ' in teks) and _akhir() == 'mulai':
         _cap('sampel')
@@ -185,7 +234,7 @@ def _beres(*_):
 
 
 def pasang():
-    """Pasang sekali di awal. Sesudah ini semua render otomatis pakai GPU."""
+    """Pasang sekali di awal. Sesudah ini semua render otomatis pakai GPU (+ CPU hybrid)."""
     h = bpy.app.handlers
     for daftar, f in ((h.render_init, _init), (h.render_pre, _mulai), (h.render_stats, _status),
                       (h.render_write, _beres), (h.render_complete, _beres)):

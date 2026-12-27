@@ -1,6 +1,6 @@
 # Petunjuk buat AI yang ngerender pakai repo ini
 
-Isi repo: alat umum buat render Blender (Cycles atau EEVEE) di GPU Google Colab. Bash dan Python biasa, jadi bisa dipakai lewat konektor Colab, notebook, atau terminal. Adegan, tokoh, dan aset film TIDAK disimpan di sini.
+Isi repo: alat umum buat render Blender (Cycles atau EEVEE) di GPU + CPU Google Colab secara paralel. Bash dan Python biasa, jadi bisa dipakai lewat konektor Colab, notebook, atau terminal. Adegan, tokoh, dan aset film TIDAK disimpan di sini.
 
 ## Urutan kerja
 
@@ -24,6 +24,7 @@ Isi repo: alat umum buat render Blender (Cycles atau EEVEE) di GPU Google Colab.
    nohup ./render.sh --proses 4 --total 1848 /content/film/film.blend --out /content/gambar > render.log 2>&1 &
    tail -n 2 render.log
    ```
+   Bisa juga tambahin worker CPU paralel bareng worker GPU pakai `--proses-cpu N` (misal `./render.sh --proses 4 --proses-cpu 2 ...`), atau matiin hybrid CPU+GPU di Cycles pakai `--gpu-only`.
 8. **Satuin**: `JUMLAH=1848 ./gabung.sh /content/gambar /content/film.mp4 24 suara.wav`
 9. **Download, buka filenya, baru matiin runtime** yang lu bikin.
 
@@ -38,8 +39,9 @@ Skrip Python harus bisa dua hal: ngerender cuma jatahnya (`daftar_gambar[i::n]`)
 
 ## Yang diatur otomatis (gpu_cycles.py)
 
-- Cycles pakai GPU lewat OptiX, cadangannya CUDA. Nggak ada GPU = berhenti dengan kode 3, bukan diam-diam pindah ke CPU.
-- Denoiser OpenImageDenoise jalan di GPU. **Jangan pindah ke OptiX denoiser**, di Colab error `Failed to create OptiX denoiser`.
+- **Cycles pakai GPU + CPU paralel (hybrid)** lewat OptiX (+ CPU), cadangannya CUDA (+ CPU). Thread CPU dibagi otomatis sesuai jumlah proses (`RC_PROSES`). Mau GPU saja tanpa CPU: set `RC_HYBRID=0` atau pakai `--gpu-only`. Nggak ada GPU = berhenti dengan kode 3 (kecuali worker khusus CPU dengan `RC_PAKSA_CPU=1`).
+- **Worker CPU paralel tambahan**: `./render.sh --proses 4 --proses-cpu 2 ...` menjalankan proses GPU dan proses CPU barengan di folder output yang sama (pembagian `{i}` dan `{n}` otomatis ikut total proses).
+- Denoiser OpenImageDenoise jalan di GPU (otomatis di CPU buat worker CPU). **Jangan pindah ke OptiX denoiser**, di Colab error `Failed to create OptiX denoiser`.
 - Persistent data nyala, jadi benda dan tekstur yang nggak berubah nggak dikirim ulang.
 - Sampel, ukuran, warna, dan cahaya nggak disentuh. Mau ganti sampel: `RC_SAMPEL=8`.
 
@@ -64,13 +66,13 @@ Semua ini dipasang tiap render mulai, jadi menang walau filmnya nyetel `device =
 | `llvmpipe` di EEVEE | Driver grafis belum kedaftar. Jalanin `./siap.sh` |
 | `out of memory` | Turunin `--proses`. Gambar yang kena nggak disimpan, jadi aman dilanjut |
 | `GAGAL: ... proses berhenti` | Baca `log/proses.N`, benerin, jalanin perintah yang sama lagi |
-| Kolom `gerak` di `ukur.py` paling besar | Skrip Python-nya yang lama, bukan GPU. Tambahin proses, atau simpan hitungan yang sama buat semua gambar |
+| Kolom `gerak` di `ukur.py` paling besar | Skrip Python-nya yang lama, bukan GPU. Tambahin proses, coba `--gpu-only` biar core CPU fokus ngitung gerak, atau simpan hitungan yang sama buat semua gambar |
 | Kolom `kirim` paling besar | Terlalu banyak benda berubah tiap gambar, atau modifier berat |
 | Runtime hilang | Colab matiin runtime yang nggak dipanggil sekitar 20 menit. Panggil paling lama tiap 10 menit, dan salin gambar keluar sambil jalan |
 
 ## Larangan
 
-- Jangan campur gambar hasil CPU dan GPU di satu film. Beda tipis di bintik dan tepinya bisa kelihatan kedip.
+- Mode hybrid GPU+CPU (`RC_HYBRID=1`) aman buat satu film, tapi kalau nyampur worker CPU terpisah (`--proses-cpu`) sama worker GPU di satu film bersampel rendah, cek dulu hasilnya — beda tipis di bintik dan tepinya kadang bisa kelihatan kedip.
 - Jangan nulis gambar langsung ke Google Drive. Salin videonya aja sesudah jadi.
 - Jangan bikin file bernama `gpu.py`. Blender punya modul sendiri dengan nama itu.
 - Jangan render lebih dari 8 sampel cuma karena takut kasar. Lihat dulu gambarnya: denoiser biasanya cukup.

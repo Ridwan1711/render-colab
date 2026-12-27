@@ -1,6 +1,6 @@
 # render-colab
 
-Alat buat ngerender film Blender di GPU Google Colab, tanpa nunggu berjam-jam. Bisa dipakai buat film apa aja: file `.blend`, atau film yang dibikin lewat skrip Python (`import bpy`).
+Alat buat ngerender film Blender di GPU + CPU Google Colab secara paralel, tanpa nunggu berjam-jam. Bisa dipakai buat film apa aja: file `.blend`, atau film yang dibikin lewat skrip Python (`import bpy`).
 
 Diukur di Colab L4 pakai adegan malam dari satu film 3D, 1080x1920, 8 sampel:
 
@@ -28,6 +28,16 @@ python3 ukur.py --total 240 film.blend
 ./gabung.sh gambar/film film.mp4 24 musik.wav
 ```
 
+Secara default, Cycles jalan **hybrid GPU + CPU paralel** (`RC_HYBRID=1`) dan thread CPU otomatis dibagi rata ke tiap proses. Kalau mau tambahan worker CPU terpisah jalan paralel bareng GPU, atau mau GPU saja:
+
+```bash
+# Tambah 2 worker CPU paralel bareng 4 worker GPU
+./render.sh --proses 4 --proses-cpu 2 --total 240 film.blend --out gambar/film
+
+# Mode GPU-only (kalau CPU mau fokus ngitung skrip Python)
+./render.sh --proses 6 --gpu-only --total 240 film.py ... {i} {n}
+```
+
 Render yang putus tinggal dijalanin lagi dengan perintah yang sama. Gambar yang sudah jadi dilewati.
 
 ## Lewat AI
@@ -41,8 +51,8 @@ Kirim ini ke Claude, Gemini, atau AI lain:
 | File | Gunanya |
 |---|---|
 | `siap.sh` | Siapin Colab yang masih kosong: Blender, driver grafis buat EEVEE, cek GPU |
-| `gpu_cycles.py` | Nyalain GPU, denoiser di GPU, dan persistent data. Berhenti kalau GPU-nya nggak kepakai |
-| `render.sh` | Render beberapa proses barengan, bisa dilanjut kalau putus |
+| `gpu_cycles.py` | Nyalain GPU + CPU paralel (hybrid), denoiser di GPU, dan persistent data. Berhenti kalau GPU-nya nggak kepakai |
+| `render.sh` | Render beberapa proses GPU & CPU barengan, bisa dilanjut kalau putus |
 | `ukur.py` | Coba beberapa gambar, kasih tau bagian mana yang lama dan perkiraan waktu totalnya |
 | `gabung.sh` | Cek gambar yang bolong, terus satuin jadi MP4 |
 | `colab.ipynb` | Versi tinggal klik |
@@ -73,8 +83,7 @@ Di film A, dari 2,0 detik itu cuma 0,3 yang dikerjain GPU. Sisanya 1,3 ngitung g
 - Default-nya Blender 5.3.1. File `.blend` dari versi lain: `BLENDER=4.5.18 ./siap.sh`. Versi yang ada: [bpy di PyPI](https://pypi.org/project/bpy/#history).
 - Simulasi (kain, air, asap) harus di-bake dulu, karena gambarnya dikerjain nggak urut.
 - Efek di compositor yang butuh gambar sebelumnya nggak didukung, alasannya sama.
-- Jangan campur gambar hasil CPU dan GPU di satu film. Bintik dan tepinya beda tipis, bisa kelihatan kedip waktu diputar.
+- Mode hybrid GPU+CPU (`RC_HYBRID=1`) aman buat satu film. Kalau nyampur worker CPU terpisah (`--proses-cpu`) sama worker GPU di satu film bersampel rendah, cek dulu hasilnya karena bintik dan tepinya bisa sedikit beda.
 - EEVEE juga sudah dicoba di L4 dan jalan di GPU-nya.
 - Baru diuji di L4. T4 mestinya jalan juga, tapi lebih lama dan jumlah prosesnya lebih sedikit karena memorinya 16 GB.
 - Compute units kepakai selama runtime nyala, bukan cuma waktu render. Matiin begitu videonya sudah aman.
-
